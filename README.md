@@ -1,128 +1,487 @@
-# Intellina - AI-Powered Diagnostic Study Assistant
+# Intellina – AI-Powered Diagnostic Study Assistant
 
-Intellina works like a personal study doctor. Upload your syllabus, notes and past papers; it maps the syllabus into
-topics, quizzes you **only from your own material**, diagnoses weak topics, and builds a revision timetable that
-re-plans itself as your accuracy changes.
+**A document-grounded learning assistant that diagnoses knowledge gaps, generates diagnostic quizzes, and creates adaptive revision plans.**
 
-## Features
-- JWT authentication (bcrypt-hashed passwords), user-isolated data, persistent sessions
-- PDF/TXT ingestion with page-aware chunking (600 chars, 100 overlap) and per-chunk citation metadata
-- Syllabus -> topic/subtopic hierarchy (Groq with schema validation, plus a deterministic fallback parser)
-- Past-paper analysis: question extraction, topic matching, frequency/weightage, uncertain matches flagged
-- Strict two-stage RAG (retrieval and generation are separate functions)
-- Diagnostic quizzes (MCQ + short answer) with source citations; answers hidden until submission
-- Gap report: Weak (<50%) / Medium (50-79%) / Strong (>=80%), priority score and plain-language diagnosis
-- Adaptive revision planner (never exceeds daily hours; auto-regenerates after every quiz)
-- Grounded AI tutor with citations and persistent conversation history
-- Dashboard with Recharts: score trend, topic accuracy, revision progress - all from real data
+![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=white)
+![Vite](https://img.shields.io/badge/Vite-5-646CFF?logo=vite&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-0.110+-009688?logo=fastapi&logoColor=white)
+![SQLite](https://img.shields.io/badge/SQLite-Database-003B57?logo=sqlite&logoColor=white)
+![Groq](https://img.shields.io/badge/Groq-AI-orange)
 
-## Architecture
-```
-React (Vite, Tailwind) --axios--> FastAPI --> SQLAlchemy/SQLite   (users, docs, topics, quizzes, plans, chat)
-                                      |
-                                      +--> rag_engine.retrieve()  --> ChromaDB (filter: user_id + doc_type)
-                                      +--> rag_engine.generate_grounded_answer() / diagnostic.* --> Groq
-```
-### RAG workflow
-1. **Ingest** - extract text per page, detect section headings, chunk (600/100), embed, store in ChromaDB with
-   `{filename, doc_type, page_number, section_heading, user_id, document_id}`.
-2. **Stage A - `rag_engine.retrieve(user_id, query, k<=5, doc_types=("study_material",))`** - the Chroma `where` filter always
-   contains `user_id`, so one student can never retrieve another's chunks (re-checked on every hit). Returns passages + metadata.
-   Hits under a similarity threshold are dropped; with no hits, nothing is generated.
-3. **Stage B - `rag_engine.generate_grounded_answer(question, chunks)`** - receives *only* the retrieved chunks (no user id, no DB,
-   no search). The system prompt is the one mandated by the spec. Inline citations not matching a retrieved `file, Page N` are replaced
-   with `[citation removed: not in retrieved sources]`. Quiz items whose citation was not retrieved are discarded.
-4. Empty/irrelevant retrieval -> "The uploaded material does not cover this topic." No fabricated content.
+## Table of Contents
 
-### Demo mode (no `GROQ_API_KEY`)
-Everything runs, and **fallback output is labelled, never passed off as AI**:
-syllabus parsing uses a heuristic parser (`extraction_method: fallback-parser`); quizzes are fill-in-the-blank items extracted from
-retrieved sentences (`[Demo]` prefix, `generated_by: demo-extractive`); short answers get a keyword check; tutor replies are extractive
-passages with citations. The UI shows a "Demo mode" badge. Retrieval and grounding are identical in both modes.
-If Groq fails or returns invalid JSON mid-request, the same labelled fallback is used.
-The default `GROQ_MODEL` is `openai/gpt-oss-20b`; override it in the project-root `.env` if needed.
+- [Project Overview](#project-overview)
+- [Key Features](#key-features)
+- [Technology Stack](#technology-stack)
+- [System Architecture](#system-architecture)
+- [Project Folder Structure](#project-folder-structure)
+- [Application Workflow](#application-workflow)
+- [Installation and Local Setup](#installation-and-local-setup)
+- [Environment Variables](#environment-variables)
+- [Running the Application](#running-the-application)
+- [Demo Credentials](#demo-credentials)
+- [API Documentation](#api-documentation)
+- [Testing Guide](#testing-guide)
+- [Security Considerations](#security-considerations)
+- [Future Enhancements](#future-enhancements)
+- [Author and License](#author-and-license)
 
-### Embeddings
-Default `EMBEDDING_BACKEND=hash` is a deterministic offline bag-of-words embedder (no model download; weaker semantics than a neural model - it matches on shared vocabulary, not paraphrase).
-For semantic retrieval: `pip install sentence-transformers`, set `EMBEDDING_BACKEND=sentence-transformers` (downloads `all-MiniLM-L6-v2` on first use) and re-upload documents (vectors live in a per-backend collection).
+## Project Overview
 
-## Gap report and planner formulas
-- `accuracy = correct / questions answered` (cumulative across submitted quizzes, per topic)
-- Unattempted topic: **Weak** if high-weightage (past-paper weightage >= average share `100/#topics`), else "Not attempted"
-- Exam weightage = share of all extracted past-paper questions mapped to the topic. **Defaults:** no past-paper data -> equal share
-  (`100/#topics`); topic absent from analysed papers -> floor of `1.0`. Shown in the UI with its source.
-- `priority = (1 - accuracy) x exam_weightage` (unattempted non-high topics use neutral accuracy 0.5)
-- Planner: time in 15-minute blocks; each day reserves a practice-quiz slot (30 min if >= 2 h/day, 15 min if >= 1 h); study blocks are divided
-  by priority (largest remainder) and filled in tier order: weak+high-weightage, weak+low, medium/unattempted, strong. Daily total never exceeds
-  your hours (rounded down to 15 min). Submitting a quiz rebuilds the active plan (ticked tasks reset).
+Intellina helps students turn their own course documents into a structured diagnostic learning workflow. A student uploads a syllabus, study material, and optionally past examination papers. The application extracts syllabus topics, indexes and retrieves relevant study passages, generates topic-based quizzes, evaluates answers, and prioritizes weak areas.
 
-## Tech stack
-React 18, Vite, Tailwind 3, React Router, Axios, Recharts, Lucide - Python 3.10+, FastAPI, SQLAlchemy 2, Pydantic 2, SQLite, PyJWT, bcrypt,
-PyMuPDF, ChromaDB, Groq.
+The system is designed to answer one practical question: **what should the student study next?** Its results are based on quiz accuracy, past-paper topic weightage, and the student's available daily study time.
 
-## Folder structure
-```
-backend/  main.py config.py database.py models.py schemas.py auth.py ingestion.py rag_engine.py diagnostic.py
-          revision_planner.py ai_service.py textutil.py seed_demo.py routers/{auth,documents,topics,quizzes,analytics,revision,tutor}.py tests/
-frontend/ src/{components,pages,context,services,hooks} App.jsx main.jsx
-storage/  uploads/ chroma_db/ (+ study_app.db)
-```
+## Key Features
 
-## Installation
-```bash
-cp .env.example .env            # add GROQ_API_KEY (optional) and a SECRET_KEY
-cd backend
-python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-python seed_demo.py             # creates tables, demo user, sample Physics documents
-uvicorn main:app --reload --port 8000
+- **Registration and authentication** with bcrypt password hashing and HS256 JWT bearer tokens.
+- **Profile management**, including name updates and password changes.
+- **Document upload and library management** for PDF and TXT files.
+- **Syllabus topic extraction** using Groq when configured, with a local fallback parser.
+- **Past-paper analysis** that splits questions and maps them to extracted topics.
+- **AI-powered diagnostic quizzes** with MCQ and short-answer questions grounded in retrieved study material.
+- **Automatic answer evaluation**, including Groq evaluation for short answers and direct grading for MCQs.
+- **Knowledge gap reporting** with weak, medium, strong, and unattempted topic classifications.
+- **Adaptive revision planning** using topic priority, past-paper weightage, and 15-minute scheduling blocks.
+- **AI Tutor** that retrieves user-scoped passages and generates grounded answers with filename and page citations.
+- **Dashboard analytics** for document/topic counts, accuracy, score trends, recent attempts, and revision progress.
+- **Persistent user data** in SQLite, persistent vectors in ChromaDB, and user-specific uploaded files.
+- **Demo mode** with extractive answers and fill-in-the-blank quiz questions when `GROQ_API_KEY` is absent.
 
-# second terminal
-cd frontend && npm install && npm run dev        # http://localhost:5173
-```
-Run backend commands from `backend/`. Tables are also auto-created on API startup. Interactive API docs: http://localhost:8000/docs
+## Technology Stack
 
-**Demo login:** `student@demo.com` / `demo123` (sample documents: `Physics_Syllabus.txt`, `Physics_Notes.txt`, `Physics_Past_Paper_2023.txt`).
-Seeding creates no quiz attempts or analytics: take quizzes to generate real data.
-
-## API
-| Area | Endpoints |
+| Area | Technologies |
 |---|---|
-| Auth | `POST /api/auth/register` `POST /api/auth/login` `GET/PATCH /api/auth/me` |
-| Documents | `POST /api/documents/upload` (form: `doc_type`, `file`) `GET /api/documents` `POST /api/documents/search` `DELETE /api/documents/{id}` |
-| Topics | `GET /api/topics` `GET /api/topics/{id}` `POST /api/topics/extract` `POST /api/topics/analyze-papers` |
-| Quiz | `POST /api/quizzes/generate` `POST /api/quizzes/submit` `GET /api/quizzes/history` |
-| Analytics | `GET /api/analytics/gap-report` `GET /api/analytics/dashboard` |
-| Revision | `POST /api/revision/generate` `GET /api/revision/current` `PATCH /api/revision/tasks/{id}` |
-| Tutor | `POST /api/tutor/chat` `GET/DELETE /api/tutor/history` |
-| Misc | `GET /api/health` |
+| Frontend | React 18, React Router DOM 6, Axios, Tailwind CSS 3, Recharts, Lucide React |
+| Frontend tooling | Vite 5, PostCSS, Autoprefixer |
+| Backend | Python, FastAPI, Uvicorn, Pydantic 2 |
+| Authentication | bcrypt, PyJWT (HS256), HTTP Bearer |
+| Database | SQLite through SQLAlchemy 2 |
+| AI integration | Groq Python SDK; Groq model selected by `GROQ_MODEL` |
+| Document processing | PyMuPDF for PDF text extraction; plain UTF-8 TXT processing |
+| Retrieval | ChromaDB persistent vector store |
+| Embeddings | Deterministic offline hash embedding by default; optional `sentence-transformers` backend |
+| Testing | pytest, FastAPI TestClient, HTTPX |
 
-All except register/login/health require `Authorization: Bearer <token>`.
+### Default AI Behavior
 
-## Database
-SQLite via SQLAlchemy: `users, documents, topics, subtopics, paper_questions, quiz_attempts, quiz_questions, revision_plans, revision_tasks, tutor_messages`
-(foreign keys enforced, indexes on user/topic/document ids, UTC timestamps). Vectors are in ChromaDB (`storage/chroma_db`).
+The `.env.example` default is:
 
-## Testing
-```bash
-cd backend && python -m pytest tests -q
+```env
+GROQ_MODEL=openai/gpt-oss-20b
+EMBEDDING_BACKEND=hash
 ```
-40 tests (FastAPI TestClient, isolated temp DB/vector store, Groq disabled or mocked): auth, token protection, upload validation, path safety, PDF page citations,
-chunking, topic extraction, past-paper analysis, retrieval isolation between users, tutor grounding/refusal, quiz hiding/grading, gap classification,
-revision limits and auto-regeneration, dashboard, cascades, plus mocked-Groq checks (invented citations dropped, invalid JSON fallback).
 
-## Security notes
-Passwords hashed with bcrypt; JWT HS256 (set a real `SECRET_KEY`); uploads limited by extension, magic bytes and size, stored under
-`uploads/<user_id>/` with sanitised names; every query filters by the authenticated user; CORS limited to `CORS_ORIGINS`; the Groq key stays server-side.
-The token is kept in `localStorage` (convenient, but exposed to XSS - use httpOnly cookies for a hardened deployment).
+Without `GROQ_API_KEY`, Intellina runs in explicitly labelled demo mode. Syllabus and quiz features use local fallback logic where implemented, and the Tutor uses relevant sentences from retrieved material.
 
-## Known limitations
-- Scanned/image-only PDFs are rejected (no OCR).
-- Default hash embeddings are lexical; paraphrased questions may miss relevant chunks. Use sentence-transformers for better recall.
-- Past-paper mapping is keyword/similarity based; low-confidence mappings are flagged "uncertain" and still counted (shown separately).
-- Short-answer grading in demo mode is a keyword check. Real grading needs Groq.
-- Auto-regenerating a plan resets ticked tasks.
-- Groq code paths are tested with mocks only; they were not exercised against the live API.
+## System Architecture
 
-## Screenshots
-_Placeholders - add your own:_ `docs/login.png`, `docs/dashboard.png`, `docs/gap-report.png`, `docs/quiz.png`, `docs/revision.png`, `docs/tutor.png`
+```mermaid
+flowchart LR
+    U[Student Browser] --> F[React + Vite Frontend]
+    F -->|Axios REST requests| A[FastAPI Backend]
+
+    A --> AUTH[Registration and JWT Authentication]
+    A --> DOC[Document Upload and Validation]
+    A --> TOP[Topic Extraction]
+    A --> QUIZ[Quiz Generation and Evaluation]
+    A --> GAP[Knowledge Gap Analysis]
+    A --> REV[Revision Planner]
+    A --> TUT[AI Tutor]
+    A --> ANA[Dashboard Analytics]
+
+    DOC --> PDF[PDF and TXT Text Extraction]
+    PDF --> CHUNK[600-character chunks with 100-character overlap]
+    CHUNK --> EMB[Hash or Sentence Transformer Embeddings]
+    EMB --> CHROMA[(Persistent ChromaDB)]
+
+    TUT --> RET[User-scoped retrieval]
+    QUIZ --> RET
+    CHROMA --> RET
+    RET --> GROQ[Groq Chat Completions]
+
+    AUTH --> SQLITE[(SQLite Database)]
+    DOC --> STORAGE[(Uploaded Files)]
+    TOP --> SQLITE
+    QUIZ --> SQLITE
+    GAP --> SQLITE
+    REV --> SQLITE
+    TUT --> SQLITE
+```
+
+### RAG Flow
+
+1. Uploaded document text is split into pages and chunks.
+2. Chunk metadata records the user, document, document type, page, and section heading.
+3. Embeddings are stored in a persistent ChromaDB collection.
+4. Retrieval filters by both `user_id` and document type.
+5. The Tutor and quiz generator receive only user-scoped study-material passages.
+6. Groq receives the retrieved passages and is instructed to avoid external knowledge.
+7. Invalid citations are removed and answers without usable passages remain explicitly ungrounded.
+
+## Project Folder Structure
+
+```text
+diagnostic-study-ai/
+├── .env.example
+├── .gitignore
+├── docker-compose.yml
+├── README.md
+├── backend/
+│   ├── ai_service.py
+│   ├── auth.py
+│   ├── config.py
+│   ├── database.py
+│   ├── diagnostic.py
+│   ├── ingestion.py
+│   ├── main.py
+│   ├── models.py
+│   ├── rag_engine.py
+│   ├── revision_planner.py
+│   ├── schemas.py
+│   ├── seed_demo.py
+│   ├── textutil.py
+│   ├── requirements.txt
+│   ├── routers/
+│   │   ├── analytics.py
+│   │   ├── auth.py
+│   │   ├── documents.py
+│   │   ├── quizzes.py
+│   │   ├── revision.py
+│   │   ├── topics.py
+│   │   └── tutor.py
+│   └── tests/
+│       ├── conftest.py
+│       ├── test_api.py
+│       ├── test_ai_path.py
+│       └── test_ai_service.py
+└── frontend/
+    ├── index.html
+    ├── package.json
+    ├── package-lock.json
+    ├── postcss.config.js
+    ├── tailwind.config.js
+    ├── vite.config.js
+    └── src/
+        ├── App.jsx
+        ├── main.jsx
+        ├── components/
+        ├── context/
+        ├── hooks/
+        ├── pages/
+        └── services/
+```
+
+Generated directories such as `.venv`, `node_modules`, `storage`, build output, caches, and environment files are excluded above.
+
+## Application Workflow
+
+1. **Register or log in.** The frontend stores the JWT in browser local storage and sends it as a bearer token.
+2. **Upload documents.** Upload a syllabus, study material, and/or past paper. Supported formats are PDF and TXT, subject to the configured size limit.
+3. **Extract syllabus topics.** The syllabus extraction endpoint creates topics and subtopics, or uses the local fallback parser if Groq is unavailable.
+4. **Analyze past papers.** Past-paper questions are parsed, mapped to topics, and used to calculate topic weightage.
+5. **Generate quizzes.** Select a topic and the number of MCQ and short-answer questions.
+6. **Submit answers.** MCQs are graded directly; short answers use Groq when available or a local keyword-coverage check in demo mode.
+7. **Review knowledge gaps.** Topics are classified as weak below 50%, medium from 50% to below 80%, and strong from 80%. Unattempted topics receive weak or unattempted status based on past-paper priority.
+8. **Generate a revision plan.** The planner allocates 15-minute blocks and reserves practice quiz time according to available daily study hours.
+9. **Ask the AI Tutor.** Questions are retrieved from that user's uploaded study material and answered with source citations.
+10. **Track progress.** The dashboard shows document and topic counts, accuracy, status counts, recent attempts, score trend, and revision progress.
+
+## Installation and Local Setup
+
+### Prerequisites
+
+- Python 3 — the repository includes a local Python 3.11 virtual environment, while `docker-compose.yml` uses Python 3.12. No formal local Python floor is declared.
+- Node.js and npm — Docker Compose uses Node.js 22.
+- Git.
+- Optional: a Groq API key for Groq-backed generation and grading.
+
+### 1. Clone and Enter the Repository
+
+Replace the repository URL placeholder below with the actual URL.
+
+```powershell
+git clone <YOUR_GITHUB_REPOSITORY_URL>
+cd diagnostic-study-ai
+```
+
+### 2. Create the Backend Environment
+
+```powershell
+cd backend
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+cd ..
+```
+
+If PowerShell blocks the activation script, use Command Prompt activation from the project:
+
+```bat
+backend\.venv\Scripts\activate.bat
+```
+
+### 3. Configure the Root `.env`
+
+The backend loads `.env` from the project root, not `backend/.env`.
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Edit `.env` and replace secret placeholders. Leave `GROQ_API_KEY` empty to use demo mode.
+
+### 4. Initialize Demo Data
+
+Database tables are created during FastAPI startup. The demo user is also created by the backend lifespan handler when `SEED_DEMO_USER=true`.
+
+To create the demo user and seed sample Physics documents, run:
+
+```powershell
+cd backend
+.\.venv\Scripts\python.exe seed_demo.py
+cd ..
+```
+
+The seed script skips document seeding if documents already exist for the demo user.
+
+### 5. Install Frontend Dependencies
+
+```powershell
+cd frontend
+npm install
+cd ..
+```
+
+## Environment Variables
+
+The following names are read directly by the backend and frontend configuration.
+
+| Variable | Scope | Default | Purpose |
+|---|---|---|---|
+| `GROQ_API_KEY` | Backend | Empty | Enables Groq AI features; empty value enables demo mode |
+| `GROQ_MODEL` | Backend | `openai/gpt-oss-20b` | Groq model identifier |
+| `SECRET_KEY` | Backend | Development fallback used when unset | HS256 JWT signing secret |
+| `DATABASE_URL` | Backend | `sqlite:///./storage/study_app.db` | SQLAlchemy database URL |
+| `CHROMA_DB_PATH` | Backend | `./storage/chroma_db` | Persistent ChromaDB directory |
+| `UPLOAD_DIR` | Backend | `./storage/uploads` | Uploaded document directory |
+| `CORS_ORIGINS` | Backend | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated allowed origins |
+| `MAX_UPLOAD_MB` | Backend | `20` | Maximum upload size in megabytes |
+| `TOKEN_EXPIRE_MINUTES` | Backend | `1440` | JWT lifetime |
+| `SEED_DEMO_USER` | Backend | `true` | Seeds the demo user at startup |
+| `EMBEDDING_BACKEND` | Backend | `hash` | `hash` or `sentence-transformers` |
+| `VITE_API_URL` | Frontend | Empty | Optional backend origin used by Axios |
+| `VITE_PROXY_TARGET` | Vite/Docker | `http://localhost:8000` | Backend target for `/api` proxy |
+
+### Safe `.env` Template
+
+```env
+GROQ_API_KEY=<YOUR_GROQ_API_KEY_OR_LEAVE_EMPTY>
+GROQ_MODEL=openai/gpt-oss-20b
+SECRET_KEY=<YOUR_LONG_RANDOM_SECRET>
+
+DATABASE_URL=sqlite:///./storage/study_app.db
+CHROMA_DB_PATH=./storage/chroma_db
+UPLOAD_DIR=./storage/uploads
+
+CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
+MAX_UPLOAD_MB=20
+TOKEN_EXPIRE_MINUTES=1440
+SEED_DEMO_USER=true
+EMBEDDING_BACKEND=hash
+```
+
+Generate a local JWT secret with PowerShell:
+
+```powershell
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+Do not commit `.env` or place real credentials in this README.
+
+## Running the Application
+
+### Local Development
+
+Start the backend from `backend`:
+
+```powershell
+cd backend
+.\.venv\Scripts\Activate.ps1
+python -m uvicorn main:app --reload --host 127.0.0.1 --port 8000
+```
+
+In a second PowerShell terminal:
+
+```powershell
+cd frontend
+npm run dev
+```
+
+| Service | URL |
+|---|---|
+| Frontend | `http://localhost:5173` |
+| Backend API | `http://127.0.0.1:8000` |
+| Health endpoint | `http://127.0.0.1:8000/api/health` |
+| Swagger UI | `http://127.0.0.1:8000/docs` |
+| ReDoc | `http://127.0.0.1:8000/redoc` |
+
+The Vite development server proxies `/api` to `http://localhost:8000`.
+
+### Docker Compose
+
+Docker Compose is supported and uses `.env` for the backend. Its frontend container uses `VITE_PROXY_TARGET=http://backend:8000`.
+
+```powershell
+docker compose up --build
+```
+
+Docker URLs remain:
+
+- Frontend: `http://localhost:5173`
+- Backend: `http://localhost:8000`
+- Swagger: `http://localhost:8000/docs`
+
+## Demo Credentials
+
+The project creates the following development account when `SEED_DEMO_USER=true`:
+
+| Field | Development Value |
+|---|---|
+| Email | `student@demo.com` |
+| Password | `demo123` |
+
+These credentials are intended for local demonstration only. The login screen includes a button that fills them into the form.
+
+The seed script also creates sample Physics syllabus, study, and past-paper data for this account. No quiz attempts or analytics are fabricated by the seed script.
+
+## API Documentation
+
+FastAPI exposes interactive Swagger and ReDoc documentation. Most application routes require `Authorization: Bearer <access_token>`.
+
+### Authentication
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| `POST` | `/api/auth/register` | Register a user and return an access token |
+| `POST` | `/api/auth/login` | Authenticate and return an access token |
+| `GET` | `/api/auth/me` | Return the current user |
+| `PATCH` | `/api/auth/me` | Update profile name or password |
+
+### Documents and RAG
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| `POST` | `/api/documents/upload` | Upload PDF/TXT content with `doc_type` |
+| `GET` | `/api/documents` | List the current user's documents |
+| `POST` | `/api/documents/search` | Retrieve study-material passages |
+| `DELETE` | `/api/documents/{document_id}` | Delete a user-owned document and its vectors |
+
+Valid upload `doc_type` values are `syllabus`, `study_material`, and `past_paper`.
+
+### Topics and Past Papers
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| `GET` | `/api/topics` | List user topics and subtopics |
+| `POST` | `/api/topics/extract` | Extract topics from a syllabus |
+| `POST` | `/api/topics/analyze-papers` | Map past-paper questions to topics |
+| `GET` | `/api/topics/{topic_id}` | Show topic detail and mapped paper questions |
+
+### Quizzes and Analytics
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| `POST` | `/api/quizzes/generate` | Generate an MCQ/short-answer quiz |
+| `POST` | `/api/quizzes/submit` | Submit and evaluate a quiz |
+| `GET` | `/api/quizzes/history` | Retrieve submitted quiz attempts |
+| `GET` | `/api/analytics/gap-report` | Return topic statuses and knowledge-gap details |
+| `GET` | `/api/analytics/dashboard` | Return dashboard counts and learning trends |
+
+### Revision and Tutor
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| `POST` | `/api/revision/generate` | Generate a new active revision plan |
+| `GET` | `/api/revision/current` | Return the active plan |
+| `PATCH` | `/api/revision/tasks/{task_id}` | Set a revision task as completed or incomplete |
+| `POST` | `/api/tutor/chat` | Ask a grounded question |
+| `GET` | `/api/tutor/history` | Read tutor message history |
+| `DELETE` | `/api/tutor/history` | Clear tutor message history |
+
+### Utility
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| `GET` | `/api/health` | Return API status and Groq/demo mode |
+
+## Testing Guide
+
+Run the backend test suite from the backend directory:
+
+```powershell
+cd backend
+.\.venv\Scripts\Activate.ps1
+python -m pytest -q
+```
+
+The test suite uses temporary SQLite, ChromaDB, and upload directories. It verifies authentication, password hashing, upload validation, PDF/TXT extraction, topic extraction, past-paper mapping, user isolation, grounding behavior, quizzes, knowledge gaps, revision plans, and dashboard data.
+
+For manual end-to-end verification:
+
+1. Register a new account or log in with the demo account.
+2. Upload a TXT/PDF syllabus and confirm topics appear on the Topics page.
+3. Upload study material and past papers.
+4. Run past-paper analysis and inspect topic weightage.
+5. Generate a quiz for a covered topic.
+6. Submit both correct and incorrect answers and compare the Knowledge Gap Report.
+7. Generate a revision plan and toggle task completion.
+8. Ask the AI Tutor a question covered by the notes and one unrelated question.
+9. Confirm that dashboard counts, recent attempts, and score trends update.
+10. Log out and verify that the protected pages require authentication.
+
+The frontend package currently defines `dev`, `build`, and `preview` scripts; it does not define a frontend test script.
+
+```powershell
+cd frontend
+npm run build
+```
+
+## Security Considerations
+
+- Keep `.env` out of source control. `.gitignore` excludes `.env` and `.env.*`.
+- Set a strong `SECRET_KEY` for non-development deployments.
+- Passwords are hashed with bcrypt before storage.
+- JWT bearer tokens use HS256 and expire according to `TOKEN_EXPIRE_MINUTES`.
+- Uploaded files are restricted to PDF/TXT, checked for basic type validity, sanitized, size-limited, and stored below a user-specific directory.
+- Scanned PDFs are not supported because OCR is not implemented.
+- Documents and retrieval records are scoped by user ID; document deletion and quiz/topic/revision/tutor operations verify ownership.
+- Chroma retrieval includes a user-ID filter and a second in-result user-ID check.
+- Retrieved passages are the allowed context for grounded generation. The system removes citations not present in retrieved sources.
+- CORS is configurable through `CORS_ORIGINS`; tighten it for production.
+- `SEED_DEMO_USER=true` should be disabled in production deployments where demo accounts are inappropriate.
+
+## Future Enhancements
+
+The following are suggestions only and are not confirmed implementations:
+
+- OCR support for scanned PDFs.
+- Additional document formats and drag-and-drop enhancements.
+- Configurable embedding providers and managed vector storage.
+- Exam-date-aware revision scheduling.
+- Exportable revision plans and progress reports.
+- Notifications or study reminders.
+- More detailed quiz and tutor analytics.
+- Production deployment configuration and managed database support.
+- Automated CI workflows and frontend component tests.
+
+## Author and License
+
+| Placeholder | Value |
+|---|---|
+| Author | `<YOUR_NAME_OR_TEAM>` |
+| GitHub repository | `<YOUR_GITHUB_REPOSITORY_URL>` |
+| License | `<LICENSE_NAME_OR_LINK>` |
+
+No author, repository URL, or license file was identifiable in the inspected project metadata. Add the appropriate information before publishing the repository.
